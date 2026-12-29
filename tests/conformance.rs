@@ -881,3 +881,72 @@ fn legacy_repolex_ai_token_and_readable_by_match_subtexture_org_identities() {
     };
     assert!(check_read(Some(&caller), &legacy_shared, None).is_ok());
 }
+
+#[test]
+fn per_daemon_auth_mode_overrides_top_level_and_fails_closed() {
+    use tessera::{AuthMode, SubtexturePaths};
+
+    let home = temp_dir("auth-mode-for");
+    let cfg_dir = home.join(".config/subtexture");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let cfg_file = cfg_dir.join("config.toml");
+    let paths = SubtexturePaths::for_home(&home);
+
+    // 1. Missing config.toml defaults every daemon to Permissive.
+    assert_eq!(paths.auth_mode_from_file().unwrap(), AuthMode::Permissive);
+    assert_eq!(
+        paths.auth_mode_for_from_file("gitlexd").unwrap(),
+        AuthMode::Permissive
+    );
+
+    // 2. Per-daemon section overrides top-level only for that daemon; other daemons read top-level.
+    std::fs::write(
+        &cfg_file,
+        "auth_mode = \"permissive\"\n\n[ports]\ngitlex = 7401\n\n[gitlexd]\nauth_mode = \"enforced\" # protect soul graphs\n\n[ravel]\n# inherits top-level\n",
+    )
+    .unwrap();
+    assert_eq!(paths.auth_mode_from_file().unwrap(), AuthMode::Permissive);
+    assert_eq!(
+        paths.auth_mode_for_from_file("gitlexd").unwrap(),
+        AuthMode::Enforced
+    );
+    assert_eq!(
+        paths.auth_mode_for_from_file("ravel").unwrap(),
+        AuthMode::Permissive
+    );
+    assert_eq!(
+        paths.auth_mode_for_from_file("pan").unwrap(),
+        AuthMode::Permissive
+    );
+
+    // 3. Reverse direction: enforced top-level with a permissive per-daemon section and dotted key.
+    std::fs::write(
+        &cfg_file,
+        "auth_mode = \"enforced\"\npan.auth_mode = \"permissive\"\n\n[\"ravel\"]\nauth_mode = 'permissive'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        paths.auth_mode_for_from_file("gitlexd").unwrap(),
+        AuthMode::Enforced
+    );
+    assert_eq!(
+        paths.auth_mode_for_from_file("pan").unwrap(),
+        AuthMode::Permissive
+    );
+    assert_eq!(
+        paths.auth_mode_for_from_file("ravel").unwrap(),
+        AuthMode::Permissive
+    );
+
+    // 4. Malformed per-daemon or top-level auth_mode never fails open.
+    std::fs::write(&cfg_file, "[gitlexd]\nauth_mode = \"enforcd\"\n").unwrap();
+    assert!(paths.auth_mode_for_from_file("gitlexd").is_err());
+
+    std::fs::write(&cfg_file, "[gitlexd]\nauth_mode = 1\n").unwrap();
+    assert!(paths.auth_mode_for_from_file("gitlexd").is_err());
+
+    std::fs::write(&cfg_file, "[gitlexd\nauth_mode = \"permissive\"\n").unwrap();
+    assert!(paths.auth_mode_for_from_file("gitlexd").is_err());
+
+    std::fs::remove_dir_all(&home).ok();
+}
